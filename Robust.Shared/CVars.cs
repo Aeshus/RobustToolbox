@@ -2184,6 +2184,9 @@ namespace Robust.Shared
         /// <summary>
         /// If true, allow Windows "downloadable" fonts to be exposed to the system fonts API.
         /// </summary>
+        /// <remarks>
+        /// This is currently not implemented.
+        /// </remarks>
         public static readonly CVarDef<bool> FontWindowsDownloadable =
             CVarDef.Create("font.windows_downloadable", false, CVar.CLIENTONLY | CVar.ARCHIVE);
 
