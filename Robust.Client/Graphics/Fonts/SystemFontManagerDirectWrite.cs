@@ -14,7 +14,7 @@ using static TerraFX.Interop.DirectX.DWRITE_FACTORY_TYPE;
 using static TerraFX.Interop.DirectX.DWRITE_FONT_PROPERTY_ID;
 using static TerraFX.Interop.Windows.Windows;
 
-namespace Robust.Client.Graphics.FontManagement;
+namespace Robust.Client.Graphics.Fonts;
 
 /// <summary>
 /// Implementation of <see cref="ISystemFontManager"/> that uses DirectWrite on Windows.
@@ -72,11 +72,6 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
 
         lock (Lock)
         {
-            foreach (var systemFont in Fonts)
-            {
-                ((Handle)systemFont).FontFace->Release();
-            }
-
             Fonts.Clear();
         }
     }
@@ -108,10 +103,12 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
         IDWriteFontFaceReference* reference = null;
         var result = set->GetFontFaceReference(fontIndex, &reference);
         ThrowIfFailed(result);
+        var fileIndex = (int)reference->GetFontFaceIndex();
+        reference->Release();
 
-        var handle = new Handle(this, reference)
+        var metadata = new FontMetadata
         {
-            PostscriptName = GetLocalizedForLocaleOrFirst(postscriptNames, StandardLocale),
+            PostscriptName = postscriptNames.GetLocalized(StandardLocale),
             FullNames = fullNames,
             FamilyNames = familyNames,
             FaceNames = faceNames,
@@ -120,7 +117,7 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
             Width = parsedWidth
         };
 
-        Fonts.Add(handle);
+        Fonts.Add(FontManager.Load(() => GetFontMemory(fontIndex), fileIndex, metadata));
     }
 
     private static FontWeight ParseFontWeight(DWriteLocalizedString[]? strings)
@@ -186,14 +183,17 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
         return fontSet;
     }
 
-    protected override IFontFaceHandle LoadFontFace(BaseHandle handle)
+    private IFontMemoryHandle GetFontMemory(uint fontIndex)
     {
-        var fontFace = ((Handle)handle).FontFace;
+        IDWriteFontFaceReference* fontFace = null;
         IDWriteFontFile* file = null;
         IDWriteFontFileLoader* loader = null;
+        IDWriteLocalFontFileLoader* localLoader = null;
+        IDWriteFontFileStream* stream = null;
 
         try
         {
+            ThrowIfFailed(_systemFontSet->GetFontFaceReference(fontIndex, &fontFace));
             var result = fontFace->GetFontFile(&file);
             ThrowIfFailed(result, "IDWriteFontFaceReference::GetFontFile");
             result = file->GetLoader(&loader);
@@ -204,7 +204,6 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
             result = file->GetReferenceKey(&referenceKey, &referenceKeyLength);
             ThrowIfFailed(result, "IDWriteFontFile::GetReferenceKey");
 
-            IDWriteLocalFontFileLoader* localLoader;
             result = loader->QueryInterface(__uuidof<IDWriteLocalFontFileLoader>(), (void**)&localLoader);
             if (result.SUCCEEDED)
             {
@@ -229,9 +228,7 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
 
                 var path = new string(filePath, 0, (int)filePathLength);
 
-                localLoader->Release();
-
-                return FontManager.Load(new MemoryMappedFontMemoryHandle(path));
+                return new MemoryMappedFontMemoryHandle(path);
             }
             else
             {
@@ -242,20 +239,25 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
                 // That sucks, but I'm really not sure whether there's any way around this short of
                 // comparing the memory contents by hashing to check equality.
                 // As I'm pretty sure we can't like reference equality check the font objects somehow.
-                IDWriteFontFileStream* stream;
                 result = loader->CreateStreamFromKey(referenceKey, referenceKeyLength, &stream);
                 ThrowIfFailed(result, "IDWriteFontFileLoader::CreateStreamFromKey");
 
                 using var streamObject = new DirectWriteStream(stream);
-                return FontManager.Load(streamObject, (int)fontFace->GetFontFaceIndex());
+                return new ArrayFontMemoryHandle(streamObject.CopyToPinnedArray());
             }
         }
         finally
         {
+            if (stream != null)
+                stream->Release();
+            if (localLoader != null)
+                localLoader->Release();
             if (file != null)
                 file->Release();
             if (loader != null)
                 loader->Release();
+            if (fontFace != null)
+                fontFace->Release();
         }
     }
 
@@ -383,11 +385,6 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
         return new LocalizedStringSet { Primary = strings[0].LocaleName, Values = dict };
     }
 
-    private sealed class Handle(SystemFontManagerDirectWrite parent, IDWriteFontFaceReference* fontFace) : BaseHandle(parent)
-    {
-        public readonly IDWriteFontFaceReference* FontFace = fontFace;
-    }
-
     /// <summary>
     /// A simple implementation of a .NET Stream over a IDWriteFontFileStream.
     /// </summary>
@@ -493,7 +490,6 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
 
         protected override void Dispose(bool disposing)
         {
-            _stream->Release();
             _disposed = true;
         }
     }
