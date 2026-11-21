@@ -214,7 +214,7 @@ internal sealed unsafe class SystemFontManagerFontconfig : SystemFontManagerBase
 
         return new LocalizedStringSet
         {
-            Primary = languages[0],
+            FallbackCulture = languages[0],
             Values = dict
         };
     }

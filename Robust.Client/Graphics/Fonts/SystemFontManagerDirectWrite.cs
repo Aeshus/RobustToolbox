@@ -382,7 +382,7 @@ internal sealed unsafe class SystemFontManagerDirectWrite : SystemFontManagerBas
             dict[localeName] = value;
         }
 
-        return new LocalizedStringSet { Primary = strings[0].LocaleName, Values = dict };
+        return new LocalizedStringSet { FallbackCulture = strings[0].LocaleName, Values = dict };
     }
 
     /// <summary>

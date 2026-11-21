@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace Robust.Client.Graphics.Fonts;
 
@@ -11,7 +13,7 @@ internal struct LocalizedStringSet
     /// The first locale to appear in the list of localized strings.
     /// Used as fallback if the desired locale is not provided.
     /// </summary>
-    public required string Primary;
+    public required string FallbackCulture;
 
     public required Dictionary<string, string> Values;
 
@@ -19,7 +21,7 @@ internal struct LocalizedStringSet
     {
         return new LocalizedStringSet
         {
-            Primary = language,
+            FallbackCulture = language,
             Values = new Dictionary<string, string> { { language, value } }
         };
     }
@@ -34,6 +36,16 @@ internal struct LocalizedStringSet
             culture = culture.Parent;
         }
 
-        return Values[Primary];
+        return Values[FallbackCulture];
+    }
+
+    public static LocalizedStringSet FromDictOrDefault(OrderedDictionary<string, string> dict, string defaultValue)
+    {
+        if (dict.Count == 0)
+            return FromSingle(defaultValue);
+
+        var fallback = dict.GetAt(0).Key;
+        return new LocalizedStringSet
+            { FallbackCulture = fallback, Values = dict.ToDictionary(StringComparer.OrdinalIgnoreCase) };
     }
 }
