@@ -69,7 +69,7 @@ internal sealed class FontInstance : IDisposable
         var info = RenderGlyph(glyph);
         metrics = info.Metrics;
         texture = info.Texture;
-        outlinedGlyph = RenderOutlineGlyph(glyph, outlineRadius);
+        outlinedGlyph = texture == null ? null : RenderOutlineGlyph(glyph, outlineRadius);
     }
 
     private GlyphInfo RenderGlyph(uint glyph)
