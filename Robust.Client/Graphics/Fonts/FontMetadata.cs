@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Robust.Shared.Utility;
 using SharpFont;
 using SharpFont.TrueType;
 
@@ -15,8 +19,9 @@ internal sealed class FontMetadata
     private const ushort NameFontFamily = 1;
     private const ushort NameFontSubfamily = 2;
     private const ushort NameFontFullName = 4;
+    private const ushort NamePostscript = 6;
 
-    public required string PostscriptName { get; init; }
+    public required string PostscriptName { get; internal set; } = string.Empty;
 
     public required LocalizedStringSet FullNames = LocalizedStringSet.Empty;
     public required LocalizedStringSet FamilyNames = LocalizedStringSet.Empty;
@@ -48,7 +53,6 @@ internal sealed class FontMetadata
     [SetsRequiredMembers]
     public FontMetadata(Face face)
     {
-        PostscriptName = face.GetPostscriptName() ?? face.FamilyName ?? string.Empty;
         ExtractNames(face);
 
         if (!face.IsSfnt || face.GetSfntTable(SfntTag.OS2) is not OS2 os2)
@@ -80,57 +84,70 @@ internal sealed class FontMetadata
         var faceNames = new OrderedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var familyNames = new OrderedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fullNames = new OrderedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var postscriptNames = new OrderedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         for (uint i = 0; i < len; i++)
         {
             var name = face.GetSfntName(i);
-
-            switch (name.PlatformId)
+            var names = name.NameId switch
             {
-                case PlatformId.Microsoft when (MicrosoftEncodingId)name.EncodingId is MicrosoftEncodingId.Symbol
-                    or MicrosoftEncodingId.Unicode
-                    or MicrosoftEncodingId.Ucs4:
-                    break;
+                NameFontFamily => familyNames,
+                NameFontSubfamily => faceNames,
+                NameFontFullName => fullNames,
+                NamePostscript => postscriptNames,
+                _ => null
+            };
 
-                // TODO: UTF-16 Big Endian, but different language_id and name_id format.
-                case PlatformId.AppleUnicode:
+            if (names is null)
+                continue;
 
-                // Not supported/ignored (not UTF-16 Big Endian)
-                case PlatformId.Macintosh:
-                case PlatformId.Iso:
-                case PlatformId.Custom:
-                case PlatformId.Adobe:
-                default:
-                    continue;
-            }
+            if (!TryGetLanguage(face, name, out var tag))
+                continue;
 
-            try
-            {
-                var lang = CultureInfo.GetCultureInfo(name.LanguageId).Name;
-                var value = name.String;
-
-                switch (name.NameId)
-                {
-                    case NameFontFullName:
-                        fullNames.TryAdd(lang, value);
-                        break;
-                    case NameFontFamily:
-                        familyNames.TryAdd(lang, value);
-                        break;
-                    case NameFontSubfamily:
-                        faceNames.TryAdd(lang, value);
-                        break;
-                }
-            }
-            catch (Exception)
-            {
-                // Currently only supporting Microsoft LCID locales
-            }
+            if (!string.IsNullOrEmpty(name.String))
+                names.TryAdd(tag, name.String);
         }
 
+        if (postscriptNames.TryGetValue("en-US", out var postscriptName))
+            PostscriptName = postscriptName;
+        else if (postscriptNames.Count > 0)
+            PostscriptName = postscriptNames.GetAt(0).Value;
+        else
+            PostscriptName = face.GetPostscriptName() ?? face.FamilyName ?? string.Empty;
+
         FullNames = LocalizedStringSet.FromDictOrDefault(fullNames, PostscriptName);
-        FamilyNames = LocalizedStringSet.FromDictOrDefault(familyNames, face.FamilyName ?? string.Empty);
         FaceNames = LocalizedStringSet.FromDictOrDefault(faceNames, face.StyleName ?? string.Empty);
+        FamilyNames = LocalizedStringSet.FromDictOrDefault(familyNames, face.FamilyName ?? string.Empty);
+    }
+
+    private static bool TryGetLanguage(Face face, SfntName name, [NotNullWhen(true)] out string? tag)
+    {
+        tag = null;
+
+        if (name.PlatformId != PlatformId.AppleUnicode && !(name.PlatformId == PlatformId.Microsoft &&
+            (MicrosoftEncodingId)name.EncodingId is MicrosoftEncodingId.Symbol
+            or MicrosoftEncodingId.Unicode
+            or MicrosoftEncodingId.Ucs4))
+            return false;
+
+        try
+        {
+            // 0x8000 is platform independent languages
+            if (name.LanguageId >= 0x8000)
+                tag = CultureInfo.GetCultureInfo(face.GetLangTag(name.LanguageId)).Name;
+            // Microsoft is consistent with their LCIDs across everything
+            else if (name.PlatformId == PlatformId.Microsoft)
+                tag = CultureInfo.GetCultureInfo(name.LanguageId).Name;
+            // Otherwise it's some no-language name
+            else
+                tag = string.Empty;
+
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     public FontMetadata()
